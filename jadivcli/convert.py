@@ -15,6 +15,7 @@ clear install hint instead of failing with a traceback.
 
 from __future__ import annotations
 
+import errno
 import importlib
 import os
 import shutil
@@ -136,14 +137,17 @@ def _temporary_output_path(output: Path) -> Path:
 def _replace_output(temp_path: Path, output: Path) -> None:
     try:
         try:
-            previous_mode = stat.S_IMODE(output.stat().st_mode)
+            output_mode = stat.S_IMODE(output.stat().st_mode)
         except FileNotFoundError:
-            # Match open(..., "wb") for a new file: 0666 filtered by the
-            # process umask. CLI dispatch is single-threaded.
+            output_mode = None
+        if output_mode is not None and not output_mode & 0o222:
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(output))
+        if output_mode is None:
+            # Match open(..., "wb") for a new file: 0666 filtered by umask.
             current_umask = os.umask(0)
             os.umask(current_umask)
-            previous_mode = 0o666 & ~current_umask
-        temp_path.chmod(previous_mode)
+            output_mode = 0o666 & ~current_umask
+        temp_path.chmod(output_mode)
         os.replace(temp_path, output)
     finally:
         temp_path.unlink(missing_ok=True)
