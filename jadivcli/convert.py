@@ -18,6 +18,7 @@ from __future__ import annotations
 import importlib
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
@@ -134,6 +135,12 @@ def _temporary_output_path(output: Path) -> Path:
 
 def _replace_output(temp_path: Path, output: Path) -> None:
     try:
+        try:
+            previous_mode = stat.S_IMODE(output.stat().st_mode)
+        except FileNotFoundError:
+            previous_mode = None
+        if previous_mode is not None:
+            temp_path.chmod(previous_mode)
         os.replace(temp_path, output)
     finally:
         temp_path.unlink(missing_ok=True)
@@ -144,6 +151,7 @@ def merge_pdfs(pdf_paths: List[Path], output: Path) -> None:
     pypdf = optional_import("pypdf")
     if pypdf is None:
         raise ConversionError("pypdf is required to merge PDFs")
+    output = output.resolve()
     writer = pypdf.PdfWriter()
     temp_path = _temporary_output_path(output)
     try:
@@ -188,6 +196,7 @@ def stitch_vertical(images: list, output: Path) -> None:
     width = max(img.width for img in images)
     height = sum(img.height for img in images)
     canvas = Image.new("RGB", (width, height), "white")
+    output = output.resolve()
     temp_path = _temporary_output_path(output)
     try:
         y = 0
