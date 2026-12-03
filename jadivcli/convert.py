@@ -16,6 +16,7 @@ clear install hint instead of failing with a traceback.
 from __future__ import annotations
 
 import importlib
+import os
 import shutil
 import subprocess
 import tempfile
@@ -124,37 +125,61 @@ def to_pdf(path: Path, tmpdir: Path) -> Path:
     return _document_to_pdf(path, workdir)
 
 
+def _temporary_output_path(output: Path) -> Path:
+    """Reserve a temporary file beside output so replacement stays on one filesystem."""
+    fd, name = tempfile.mkstemp(prefix=f".{output.name}.", suffix=".tmp", dir=output.parent)
+    os.close(fd)
+    return Path(name)
+
+
+def _replace_output(temp_path: Path, output: Path) -> None:
+    try:
+        os.replace(temp_path, output)
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
 def merge_pdfs(pdf_paths: List[Path], output: Path) -> None:
-    """Concatenate ``pdf_paths`` into a single PDF at ``output``."""
+    """Concatenate PDF inputs into output without truncating an existing file on failure."""
     pypdf = optional_import("pypdf")
     if pypdf is None:
         raise ConversionError("pypdf is required to merge PDFs")
     writer = pypdf.PdfWriter()
+    temp_path = _temporary_output_path(output)
     try:
         for pdf in pdf_paths:
-            writer.append(str(pdf))
-        with open(output, "wb") as fh:
-            writer.write(fh)
+            try:
+                writer.append(str(pdf))
+            except Exception as exc:  # noqa: BLE001 - normalize library errors per input.
+                raise ConversionError(f"could not merge PDF '{pdf.name}': {exc}") from exc
+        try:
+            with open(temp_path, "wb") as fh:
+                writer.write(fh)
+        except Exception as exc:  # noqa: BLE001 - keep library-specific errors friendly.
+            raise ConversionError(f"could not write merged PDF: {exc}") from exc
+        _replace_output(temp_path, output)
     finally:
         writer.close()
-
+        temp_path.unlink(missing_ok=True)
 
 def pdf_to_images(pdf_path: Path, dpi: int = 150) -> list:
-    """Render every page of ``pdf_path`` to a list of Pillow images."""
+    """Render every page of a PDF to a list of Pillow images."""
     fitz = optional_import("fitz")  # provided by the pymupdf package
     Image = optional_import("PIL.Image")
     if fitz is None or Image is None:
         raise ConversionError("pymupdf and Pillow are required to rasterise PDFs")
     images = []
-    with fitz.open(pdf_path) as doc:
-        for page in doc:
-            pix = page.get_pixmap(dpi=dpi)
-            images.append(Image.frombytes("RGB", (pix.width, pix.height), pix.samples))
+    try:
+        with fitz.open(pdf_path) as doc:
+            for page in doc:
+                pix = page.get_pixmap(dpi=dpi)
+                images.append(Image.frombytes("RGB", (pix.width, pix.height), pix.samples))
+    except Exception as exc:  # noqa: BLE001 - include the offending PDF in diagnostics.
+        raise ConversionError(f"could not render PDF '{pdf_path.name}': {exc}") from exc
     return images
 
-
 def stitch_vertical(images: list, output: Path) -> None:
-    """Stack ``images`` top-to-bottom into a single PNG saved at ``output``."""
+    """Stack images top-to-bottom into a single PNG saved atomically at output."""
     Image = optional_import("PIL.Image")
     if Image is None:
         raise ConversionError("Pillow is required to stitch images")
@@ -163,13 +188,19 @@ def stitch_vertical(images: list, output: Path) -> None:
     width = max(img.width for img in images)
     height = sum(img.height for img in images)
     canvas = Image.new("RGB", (width, height), "white")
-    y = 0
-    for img in images:
-        rgb = img.convert("RGB")
-        canvas.paste(rgb, (0, y))  # left-aligned; narrower pages keep their width
-        y += rgb.height
-    canvas.save(output, "PNG")
-
+    temp_path = _temporary_output_path(output)
+    try:
+        y = 0
+        for img in images:
+            rgb = img.convert("RGB")
+            canvas.paste(rgb, (0, y))
+            y += rgb.height
+        canvas.save(temp_path, "PNG")
+        _replace_output(temp_path, output)
+    except Exception as exc:  # noqa: BLE001 - normalize Pillow errors.
+        raise ConversionError(f"could not stitch PNG: {exc}") from exc
+    finally:
+        temp_path.unlink(missing_ok=True)
 
 def load_image(path: Path):
     """Open an image file as an RGB Pillow image (used by the all-images fast path)."""
