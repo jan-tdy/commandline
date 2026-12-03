@@ -138,9 +138,12 @@ def _replace_output(temp_path: Path, output: Path) -> None:
         try:
             previous_mode = stat.S_IMODE(output.stat().st_mode)
         except FileNotFoundError:
-            previous_mode = None
-        if previous_mode is not None:
-            temp_path.chmod(previous_mode)
+            # Match open(..., "wb") for a new file: 0666 filtered by the
+            # process umask. CLI dispatch is single-threaded.
+            current_umask = os.umask(0)
+            os.umask(current_umask)
+            previous_mode = 0o666 & ~current_umask
+        temp_path.chmod(previous_mode)
         os.replace(temp_path, output)
     finally:
         temp_path.unlink(missing_ok=True)
