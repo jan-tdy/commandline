@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import tempfile
 from pathlib import Path
 from typing import Dict, List
 
@@ -33,6 +34,7 @@ class Shell:
 
     def __init__(self) -> None:
         self.running = True
+        self._settings_load_failed = False
         self.settings: Dict[str, str] = self._load_settings()
         self._setup_readline()
 
@@ -41,22 +43,70 @@ class Shell:
         try:
             with open(CONFIG_FILE, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
-            if isinstance(data, dict):
-                return {str(k): str(v) for k, v in data.items()}
         except FileNotFoundError:
-            pass
-        except (OSError, json.JSONDecodeError) as exc:
-            print(f"Could not read settings: {exc}")
+            return {}
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            self._settings_load_failed = True
+            print(f"Could not read settings: {exc}. The original file will be preserved.")
+            return {}
+        if isinstance(data, dict):
+            return {str(k): str(v) for k, v in data.items()}
+
+        self._settings_load_failed = True
+        print("Could not read settings: expected a JSON object. The original file will be preserved.")
         return {}
 
+    def _backup_unreadable_settings(self) -> bool:
+        """Move unreadable settings aside before a save can replace them."""
+        if not self._settings_load_failed:
+            return True
+        if not CONFIG_FILE.exists():
+            self._settings_load_failed = False
+            return True
+
+        backup = Path(f"{CONFIG_FILE}.bak")
+        suffix = 1
+        while backup.exists():
+            backup = Path(f"{CONFIG_FILE}.bak.{suffix}")
+            suffix += 1
+        try:
+            os.replace(CONFIG_FILE, backup)
+        except OSError as exc:
+            print(f"Could not preserve unreadable settings; refusing to overwrite them: {exc}")
+            return False
+
+        self._settings_load_failed = False
+        print(f"Unreadable settings were preserved at {backup}.")
+        return True
+
     def save_settings(self) -> None:
-        """Persist the in-memory settings to disk."""
+        """Persist settings atomically, preserving a previously unreadable file."""
+        temporary = None
         try:
             _CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-            with open(CONFIG_FILE, "w", encoding="utf-8") as fh:
+            if not self._backup_unreadable_settings():
+                return
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                prefix=f".{CONFIG_FILE.name}.",
+                suffix=".tmp",
+                dir=str(_CONFIG_DIR),
+                delete=False,
+            ) as fh:
+                temporary = Path(fh.name)
                 json.dump(self.settings, fh, indent=2, sort_keys=True)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(temporary, CONFIG_FILE)
         except OSError as exc:
             print(f"Could not save settings: {exc}")
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     # -- history / completion --------------------------------------------
     def _setup_readline(self) -> None:
