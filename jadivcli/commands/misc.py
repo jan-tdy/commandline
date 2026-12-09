@@ -40,15 +40,22 @@ def help_cmd(shell, args: List[str]) -> None:
          help="Show recently entered commands.")
 def log(shell, args: List[str]) -> None:
     limit = 10
-    if args and args[0].isdigit():
-        limit = int(args[0])
-    entries = shell.history(limit)
+    if args:
+        try:
+            limit = int(args[0])
+        except ValueError:
+            print("Usage: log [positive count]")
+            return
+        if limit < 1:
+            print("Usage: log [positive count]")
+            return
+    entries = shell.history_entries(limit)
     if not entries:
         print("No command history available.")
         return
     print("Command history:")
-    for i, entry in enumerate(entries, start=1):
-        print(f"  {i}: {entry}")
+    for index, entry in entries:
+        print(f"  {index}: {entry}")
 
 
 @command("set", category="Shell", usage="set [key] [value]",
