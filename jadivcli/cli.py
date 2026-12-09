@@ -26,6 +26,7 @@ _CONFIG_DIR = Path(os.path.expanduser("~/.config/jadivcli"))
 _DATA_DIR = Path(os.path.expanduser("~/.local/share/jadivcli"))
 CONFIG_FILE = _CONFIG_DIR / "config.json"
 HISTORY_FILE = _DATA_DIR / "history"
+MAX_HISTORY_LENGTH = 1000
 
 
 class Shell:
@@ -62,10 +63,14 @@ class Shell:
     def _setup_readline(self) -> None:
         if readline is None:
             return
+        readline.set_history_length(MAX_HISTORY_LENGTH)
         try:
             _DATA_DIR.mkdir(parents=True, exist_ok=True)
             if HISTORY_FILE.exists():
                 readline.read_history_file(str(HISTORY_FILE))
+                excess = readline.get_current_history_length() - MAX_HISTORY_LENGTH
+                for _ in range(max(0, excess)):
+                    readline.remove_history_item(0)
         except OSError:
             pass
         readline.set_completer(self._complete)
@@ -75,13 +80,22 @@ class Shell:
         matches = [name for name in registry.names() if name.startswith(text)]
         return matches[state] if state < len(matches) else None
 
-    def history(self, limit: int = 10) -> List[str]:
-        """Return the most recent commands from the readline history."""
-        if readline is None:
+    def history_entries(self, limit: int = 10) -> List[tuple[int, str]]:
+        """Return recent commands paired with their readline history numbers."""
+        if readline is None or limit <= 0:
             return []
         length = readline.get_current_history_length()
         start = max(1, length - limit + 1)
-        return [readline.get_history_item(i) for i in range(start, length + 1)]
+        entries = []
+        for index in range(start, length + 1):
+            item = readline.get_history_item(index)
+            if item is not None:
+                entries.append((index, item))
+        return entries
+
+    def history(self, limit: int = 10) -> List[str]:
+        """Return the most recent command text from the readline history."""
+        return [entry for _, entry in self.history_entries(limit)]
 
     def _save_history(self) -> None:
         if readline is None:
@@ -127,6 +141,9 @@ class Shell:
                 break
             if not line:
                 continue
+            # Persist the accepted input before running it, so a signal or a
+            # failing command cannot lose the just-entered line.
+            self._save_history()
             self.dispatch(line)
         self._save_history()
         print("Goodbye.")
