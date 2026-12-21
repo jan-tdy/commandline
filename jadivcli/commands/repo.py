@@ -32,6 +32,20 @@ def _download_atomically(url: str, output: str) -> bool:
     try:
         if proc.run(["wget", url, "-O", str(temporary)]) != 0:
             return False
+        # Apply default umask mode or copy existing target mode
+        if target.exists():
+            try:
+                shutil_copymode = os.stat(target).st_mode
+                os.chmod(temporary, shutil_copymode & 0o777)
+            except OSError:
+                pass
+        else:
+            try:
+                current_umask = os.umask(0)
+                os.umask(current_umask)
+                os.chmod(temporary, 0o666 & ~current_umask)
+            except OSError:
+                pass
         os.replace(temporary, target)
         return True
     except OSError as exc:
